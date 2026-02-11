@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Data files (too large for git)
+data/market.db
+data/raw/
+
+# Generated reports and results
+reports/
+results/
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

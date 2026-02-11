@@ -1,0 +1,16 @@
+numpy>=1.24
+pandas>=2.0
+requests>=2.31
+matplotlib>=3.8
+quantstats>=0.0.62
+lxml>=5.0
+yfinance>=0.2.36
+
+# 说明：
+# - pandas：数据处理与分析（读取 CSV、时间序列等）
+# - requests：HTTP 请求（从 Stooq、Wikipedia 等获取数据）
+# - matplotlib：回测图表绘制（净值曲线等）
+# - quantstats：可选的策略绩效分析 HTML 报告（Milestone4）
+# - lxml：加速 pandas.read_html 解析网页表格（Milestone5）
+# - yfinance：批量拉取时使用雅虎财经数据（替代 Stooq，更稳定）
+
