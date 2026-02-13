@@ -193,3 +193,95 @@ python -m src.cli batch-backtest --universe data/universe/sp500.csv --start 2018
 
 - 输出：`results/top10.csv`（按 total_return 降序的前 N 名）、`results/batch_backtest_errors.log`（失败 ticker 及错误信息，不中断整体流程）。
 
+---
+
+Milestone ML：Transformer 预测信号
+-----------------------------------
+
+在均线交叉策略的基础上，新增基于 **Encoder-Only Transformer** 的预测信号模块，支持 Walk-Forward 评估。
+
+### 核心思路
+
+1. 从 OHLCV 生成 **8 个技术特征**（仅使用历史数据，无未来泄漏）
+2. 标签为未来 5 个交易日的对数收益率：`y_t = log(close_{t+5} / close_t)`
+3. Transformer 模型输入过去 120 天的特征序列，输出预测值 `y_hat`
+4. **过滤器策略**：仅当 MA 做多 **且** `y_hat > 阈值` 时才持仓
+
+### 新增文件结构
+
+```text
+ml/
+├── __init__.py          # 包说明
+├── config.py            # 超参数与路径常量
+├── feature_eng.py       # 特征工程
+├── label_eng.py         # 标签工程
+├── db.py                # features / labels / predictions 表操作
+├── dataset.py           # PyTorch 时间序列 Dataset
+├── model.py             # Transformer 模型定义
+├── trainer.py           # Walk-Forward 训练器
+├── evaluate.py          # 评估指标（MSE、IC、分位数）
+├── make_features.py     # CLI: 生成特征
+├── make_labels.py       # CLI: 生成标签
+├── train.py             # CLI: 训练
+└── predict.py           # CLI: 预测
+```
+
+### 完整命令示例（从数据到回测）
+
+```bash
+# 0) 安装新依赖
+pip install -r requirements.txt
+
+# 1) 确保数据已在 SQLite（假设已有 SPY.US 数据，否则先 fetch）
+python -m src.cli fetch --symbols SPY.US --store sqlite --start 2014-01-01
+
+# 2) 生成特征
+python -m ml.make_features --symbols SPY.US --start 2014-01-01
+
+# 3) 生成标签（前瞻 5 日收益率）
+python -m ml.make_labels --symbols SPY.US --horizon 5
+
+# 4) Walk-Forward 训练（固定模式）
+python -m ml.train --symbols SPY.US --walk_forward fixed \
+    --train_start 2014-01-01 --train_end 2020-12-31 \
+    --valid_start 2021-01-01 --valid_end 2021-12-31 \
+    --test_start 2022-01-01 --test_end 2025-12-31 \
+    --seed 42
+
+# 4b) 或者使用滚动模式（每 3 个月重训）
+python -m ml.train --symbols SPY.US --walk_forward rolling \
+    --test_start 2022-01-01 --test_end 2025-12-31 \
+    --train_years 6 --valid_months 12 --retrain_months 3
+
+# 5) （可选）使用训练好的模型对新日期范围做预测
+python -m ml.predict --symbols SPY.US --start 2022-01-01 --end 2025-12-31
+
+# 6) 运行「均线 + Transformer 过滤」回测
+python -m src.cli backtest --symbol SPY.US --start 2022-01-01 \
+    --strategy ma_xformer_filter --fast 20 --slow 60 --report
+
+# 6b) 连续仓位模式
+python -m src.cli backtest --symbol SPY.US --start 2022-01-01 \
+    --strategy ma_xformer_filter --sizing continuous --sizing_k 0.01 --report
+```
+
+### 训练输出
+
+- 模型权重：`models/{version}/fold_{id}/model.pt`
+- Scaler：`models/{version}/fold_{id}/scaler.pkl`
+- 训练配置：`models/{version}/config.json`
+- 测试集评估：MSE、Spearman IC、分位数组收益（终端输出）
+- 预测落库：`predictions(symbol, date, horizon, y_hat, model_version)` 表
+
+### 运行单元测试
+
+```bash
+pip install pytest
+pytest tests/ -v
+```
+
+测试覆盖：
+- 特征无未来泄漏
+- 标签对齐正确
+- 回测信号 t 日产生、t+1 日执行
+

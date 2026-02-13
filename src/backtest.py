@@ -116,4 +116,108 @@ def run_backtest(
     }
 
 
-__all__ = ["run_backtest"]
+def compute_ma_signal(
+    df: pd.DataFrame, fast: int = 20, slow: int = 60
+) -> pd.Series:
+    """
+    仅计算均线交叉信号（不做回测）。
+
+    返回
+    ----
+    pd.Series
+        索引为 date（datetime），值为 0/1 整数信号。
+        fast > slow 时为 1，否则为 0。
+    """
+    work = df[["date", "close"]].copy().sort_values("date").reset_index(drop=True)
+    fast_ma = work["close"].rolling(window=fast, min_periods=fast).mean()
+    slow_ma = work["close"].rolling(window=slow, min_periods=slow).mean()
+    signal = (fast_ma > slow_ma).astype(int)
+    return pd.Series(signal.values, index=pd.to_datetime(work["date"]))
+
+
+def run_backtest_with_signal(
+    df: pd.DataFrame,
+    signal: pd.Series,
+    fee_bps: float = 5.0,
+) -> dict[str, Any]:
+    """
+    使用外部提供的信号运行回测。
+
+    与 run_backtest 的核心区别：信号由外部传入而非内部计算。
+    时点规则与 run_backtest 一致：signal[t] 是用 t 日收盘数据产生的信号，
+    在 t+1 日执行（shift(1)）。
+
+    参数
+    ----
+    df : pd.DataFrame
+        必须含 date, close 列，按日期升序。
+    signal : pd.Series
+        索引为 date（datetime），值为信号强度 [0, 1]。
+        0 = 空仓，1 = 满仓，介于之间为部分仓位。
+    fee_bps : float
+        单边手续费（万分之几）。
+
+    返回
+    ----
+    dict  结构同 run_backtest。
+    """
+    if "date" not in df.columns or "close" not in df.columns:
+        raise ValueError("DataFrame 必须包含 date 和 close 列。")
+
+    work = df[["date", "close"]].copy().sort_values("date").reset_index(drop=True)
+    work["date"] = pd.to_datetime(work["date"])
+
+    # 对齐外部信号
+    work = work.set_index("date")
+    work["raw_signal"] = signal.reindex(work.index).fillna(0)
+    work = work.reset_index()
+
+    # 用昨日信号作为今日仓位（同 run_backtest 一致的 shift 逻辑）
+    work["position"] = work["raw_signal"].shift(1).fillna(0)
+
+    # 每日收益率
+    fee = fee_bps / 10_000.0
+    ret_raw = work["close"].pct_change()
+    work["daily_ret"] = work["position"] * ret_raw
+
+    # 仓位变化时扣手续费（按仓位变动的绝对值 * fee）
+    position_delta = work["position"].diff().fillna(0).abs()
+    work["daily_ret"] = work["daily_ret"] - position_delta * fee
+
+    # 累计净值
+    work["equity"] = (1 + work["daily_ret"]).fillna(1).cumprod()
+    work["buy_hold"] = (1 + ret_raw).fillna(1).cumprod()
+
+    # ── 指标计算 ──
+    series_daily_ret = work.set_index("date")["daily_ret"]
+    series_equity = work.set_index("date")["equity"]
+    series_buy_hold = work.set_index("date")["buy_hold"]
+
+    total_return = float(series_equity.iloc[-1] - 1.0) if len(series_equity) > 0 else 0.0
+    cummax = series_equity.cummax()
+    drawdown = (series_equity - cummax) / cummax
+    max_drawdown = float(drawdown.min()) if len(drawdown) > 0 else 0.0
+
+    trades = int((position_delta > 0).sum())
+
+    active = work["position"].shift(1).fillna(0) > 0
+    active_returns = work.loc[active, "daily_ret"]
+    win_rate = (
+        float((active_returns > 0).sum() / len(active_returns))
+        if len(active_returns) > 0
+        else 0.0
+    )
+
+    return {
+        "equity_curve": series_equity,
+        "daily_returns": series_daily_ret,
+        "buy_hold_curve": series_buy_hold,
+        "total_return": total_return,
+        "max_drawdown": max_drawdown,
+        "win_rate": win_rate,
+        "trades": trades,
+        "df_result": work,
+    }
+
+
+__all__ = ["run_backtest", "compute_ma_signal", "run_backtest_with_signal"]

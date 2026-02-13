@@ -39,7 +39,7 @@ from .data_downloader import (
     download_yfinance,
     filter_by_start_date,
 )
-from .backtest import run_backtest
+from .backtest import compute_ma_signal, run_backtest, run_backtest_with_signal
 from .db import load_prices, upsert_prices
 from .reporting import plot_equity_curve, save_quantstats_html, write_summary_txt
 from .symbols import fetch_sp500_symbols, load_universe, save_universe
@@ -142,6 +142,37 @@ def _add_backtest_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--report",
         action="store_true",
         help="若指定，则在 reports/ 下输出 PNG 和 summary.txt",
+    )
+    # ── Transformer 过滤策略参数（Milestone ML） ──
+    parser_bt.add_argument(
+        "--strategy",
+        choices=["ma", "ma_xformer_filter"],
+        default="ma",
+        help="策略类型：ma=纯均线交叉（默认），ma_xformer_filter=均线+Transformer 过滤",
+    )
+    parser_bt.add_argument(
+        "--threshold",
+        type=float,
+        default=0.0,
+        help="Transformer 预测阈值（仅 ma_xformer_filter 使用），y_hat>thr 才持仓",
+    )
+    parser_bt.add_argument(
+        "--model_version",
+        type=str,
+        default=None,
+        help="模型版本，不指定则自动选择最新",
+    )
+    parser_bt.add_argument(
+        "--sizing",
+        choices=["binary", "continuous"],
+        default="binary",
+        help="仓位模式：binary=0/1（默认），continuous=连续仓位",
+    )
+    parser_bt.add_argument(
+        "--sizing_k",
+        type=float,
+        default=0.01,
+        help="连续仓位缩放因子：position=clip(y_hat/k, 0, 1)，默认 0.01",
     )
     parser_bt.set_defaults(func=handle_backtest_command)
 
@@ -447,12 +478,13 @@ def handle_show_command(args: argparse.Namespace) -> None:
 
 
 def handle_backtest_command(args: argparse.Namespace) -> None:
-    """从 SQLite 加载数据，运行均线交叉回测，打印指标；若 --report 则写 reports/。"""
+    """从 SQLite 加载数据，运行回测，打印指标；若 --report 则写 reports/。"""
     symbol: str = args.symbol
     start: Optional[str] = args.start
     fast: int = args.fast
     slow: int = args.slow
     do_report: bool = args.report
+    strategy: str = getattr(args, "strategy", "ma")
 
     try:
         df = load_prices(symbol, start=start)
@@ -467,9 +499,55 @@ def handle_backtest_command(args: argparse.Namespace) -> None:
         )
         return
 
-    result = run_backtest(df, fast=fast, slow=slow, fee_bps=5.0)
+    # ── 策略分支 ──
+    if strategy == "ma":
+        result = run_backtest(df, fast=fast, slow=slow, fee_bps=5.0)
+    elif strategy == "ma_xformer_filter":
+        # 加载 Transformer 预测
+        try:
+            from ml.db import load_predictions as load_ml_predictions
+        except ImportError:
+            print("[错误] 无法导入 ml 包，请确认 ml/ 目录存在。", file=sys.stderr)
+            return
 
-    print(f"=== 回测结果 {symbol} (fast={fast}, slow={slow}) ===")
+        model_version = getattr(args, "model_version", None)
+        preds_df = load_ml_predictions(symbol, start=start, model_version=model_version)
+        if preds_df.empty:
+            print(
+                f"[错误] 未找到 {symbol} 的 Transformer 预测数据。"
+                " 请先运行 python -m ml.train 或 python -m ml.predict。",
+                file=sys.stderr,
+            )
+            return
+
+        # 计算 MA 信号
+        ma_signal = compute_ma_signal(df, fast=fast, slow=slow)
+
+        # 对齐 Transformer 预测
+        preds_series = preds_df.set_index("date")["y_hat"]
+        preds_series.index = pd.to_datetime(preds_series.index)
+        preds_aligned = preds_series.reindex(ma_signal.index)
+
+        # 组合信号
+        threshold = getattr(args, "threshold", 0.0)
+        sizing = getattr(args, "sizing", "binary")
+        sizing_k = getattr(args, "sizing_k", 0.01)
+
+        import numpy as _np
+
+        if sizing == "binary":
+            combined = ((ma_signal == 1) & (preds_aligned > threshold)).astype(float)
+        else:
+            combined = ma_signal.astype(float) * (preds_aligned / sizing_k).clip(0, 1)
+        combined = combined.fillna(0)
+
+        result = run_backtest_with_signal(df, combined, fee_bps=5.0)
+    else:
+        print(f"[错误] 未知策略: {strategy}", file=sys.stderr)
+        return
+
+    strategy_label = "MA Cross" if strategy == "ma" else "MA + Transformer Filter"
+    print(f"=== 回测结果 {symbol} [{strategy_label}] (fast={fast}, slow={slow}) ===")
     print(f"总收益率 (total_return): {result['total_return']:.4f} ({result['total_return']*100:.2f}%)")
     print(f"最大回撤 (max_drawdown): {result['max_drawdown']:.4f} ({result['max_drawdown']*100:.2f}%)")
     print(f"胜率 (win_rate): {result['win_rate']:.4f} ({result['win_rate']*100:.2f}%)")

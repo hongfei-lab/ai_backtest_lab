@@ -6,6 +6,13 @@ quantstats>=0.0.62
 lxml>=5.0
 yfinance>=0.2.36
 
+# ── ML 预测信号（Transformer）──
+torch>=2.0
+scikit-learn>=1.3
+scipy>=1.10
+python-dateutil>=2.8
+tqdm>=4.60
+
 # 说明：
 # - pandas：数据处理与分析（读取 CSV、时间序列等）
 # - requests：HTTP 请求（从 Stooq、Wikipedia 等获取数据）
@@ -13,4 +20,9 @@ yfinance>=0.2.36
 # - quantstats：可选的策略绩效分析 HTML 报告（Milestone4）
 # - lxml：加速 pandas.read_html 解析网页表格（Milestone5）
 # - yfinance：批量拉取时使用雅虎财经数据（替代 Stooq，更稳定）
+# - torch：PyTorch 深度学习框架（Transformer 模型）
+# - scikit-learn：StandardScaler 等预处理工具
+# - scipy：Spearman 秩相关等统计指标
+# - python-dateutil：滚动窗口日期计算（pandas 已自带，显式声明）
+# - tqdm：可选的训练进度条
 
